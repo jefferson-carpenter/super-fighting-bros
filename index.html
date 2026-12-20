@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Super Fighting Bros</title>
+<style>
+  html, body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; margin: 0; height: 100%; background: #0f1722; color: #e8eef5; font: 14px/1.4 system-ui, "Segoe UI", Helvetica, Arial, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; height: 100vh; height: 100dvh; overflow: hidden; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .stage { flex: 1 1 0; min-height: 0; width: 100%; container-type: size; display: flex; align-items: center; justify-content: center; }
+  canvas { touch-action: none; display: block; width: min(100cqw, 100cqh * 16 / 9); aspect-ratio: 16 / 9; background: #000; image-rendering: auto; }
+  .legend { flex: none; margin: 6px 12px 8px; text-align: center; color: #c9d3de; }
+  .legend b { color: #e8eef5; }
+  body.touch .legend { display: none; }
+  #rotate { display: none; position: fixed; inset: 0; z-index: 10; background: #0f1722; color: #e8eef5; align-items: center; justify-content: center; flex-direction: column; gap: 12px; text-align: center; font-size: 20px; font-weight: 700; }
+  #rotate svg { width: 64px; height: 64px; animation: tilt 2s ease-in-out infinite; }
+  @keyframes tilt { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+  @media (pointer: coarse) and (max-aspect-ratio: 1/1) { #rotate { display: flex; } }
+  @media (prefers-reduced-motion: reduce) { #rotate svg { animation: none; } }
+</style>
+</head>
+<body>
+<h1 class="vh">Super Fighting Bros</h1>
+<div class="stage"><canvas id="game" width="640" height="360" aria-label="Super Fighting Bros game screen"></canvas></div>
+<p class="legend"><b>Player 1:</b> W A S D to move, F punch, G kick &nbsp;·&nbsp; <b>Player 2:</b> arrow keys to move, K punch, L kick &nbsp;·&nbsp; Esc to pause</p>
+<div id="rotate" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="#6fb4e8" stroke-width="1.6"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 19h2"/></svg><div>Rotate your device</div><div style="font-size:14px;font-weight:500;color:#8a97a6">Super Fighting Bros plays best sideways.</div></div>
+<p id="nojs" role="alert" style="position:fixed;inset:auto 0 40% 0;text-align:center;font-weight:700;padding:0 16px">Open this game through a web server (see Handoff.md). Opening index.html directly from a folder will not work.</p>
+<noscript><p>Super Fighting Bros needs JavaScript.</p></noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
