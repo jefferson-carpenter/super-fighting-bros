@@ -2,7 +2,7 @@
 import { createGameState, handle, tick } from './scenes.js';
 import { drawFrame, setBackdrops } from './render.js';
 import { loadBackdropsInto } from './art/worlds.js';
-import { buildIntents, actionsForPad, createKeyboard, createPlayGate, touchPointerDown, touchIntents } from './controls.js';
+import { buildIntents, actionsForPad, createKeyboard, createPlayGate, touchPointerDown, touchIntents, swapTapsFor } from './controls.js';
 import { backingSize } from './sizing.js';
 import { createTouchControls } from './touch.js';
 import { view, drawTouchControls, drawFinishButton } from './ui.js';
@@ -106,6 +106,8 @@ function frame(now) {
   for (let i = 0; i < 2; i++) for (const a of actionsForPad(pads[i], padMemory[i], state.scene)) handle(state, a);
 
   const input = gate.frame(state.scene, pads); // after actions, so a confirm that started play is masked this frame
+  const taps = swapTapsFor(state, kb); // stays buffered during the power hit-stop
+  if (taps.size && state.scene === 'play') input.keys = new Set([...input.keys, ...taps]); // a swap tapped between two frames still counts
   const ti = touchIntents(state, touch); // also releases every finger when play is not live
   tick(state, dt, state.scene === 'play' ? buildIntents(input.keys, input.pads, state.players, ti) : []);
   drawFrame(ctx, state, now / 1000);

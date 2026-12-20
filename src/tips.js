@@ -5,14 +5,14 @@ import { WORLDS } from './worlds.js';
 import { ATTACKS, LANE_TOLERANCE, STAGGER_MIN_DAMAGE, STAGGER_COOLDOWN } from './combat.js';
 import { GUARD_BLOCK_MULT, GUARD_OPEN } from './enemies.js';
 import { POWERS, modifiers } from './powers.js';
-import { WEAPONS } from './weapons.js';
+import { WEAPONS, MAX_STOCK } from './weapons.js';
 import { DIFFICULTIES, DIFFICULTY_IDS } from './difficulty.js';
 import { FOOD_HEAL, MEAL_HEAL, PICKUP_LIFE, REVIVE_HP_FRACTION } from './session.js';
 import { KEYMAPS } from './input.js';
 
 const pct = (v) => `${Math.round(v * 100)}%`;
 const list = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
-const GLYPH = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+const GLYPH = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Semicolon: ';' };
 const cap = (code) => GLYPH[code] ?? code.replace(/^Key/, '');
 // WASD / arrow caps in the order up, left, down, right
 const moveCaps = (m) => [m.up[0], m.left[0], m.down[0], m.right[0]].map(cap);
@@ -37,14 +37,14 @@ export const TIPS_PAGES = [
         { keys: [cap(KEYMAPS.p2.punch[0]), cap(KEYMAPS.p2.kick[0])], text: 'Player 2 punch and kick' },
         { keys: ['Esc'], text: 'Pause' },
         { keys: ['Tab'], text: 'Change difficulty on level select' },
-        { keys: ['Enter', 'Space'], text: 'Finish a level that waits on a chest' },
+        { keys: [cap(KEYMAPS.p1.swap[0]), cap(KEYMAPS.p2.swap[0])], text: 'Swap weapon (Player 1, Player 2)' },
         'In 1 Player, either key set moves your hero.',
       ] },
       { title: 'Gamepad and touch', items: [
         'Pad 1 plays Player 1, pad 2 plays Player 2.',
-        'Stick or d-pad moves. A punches, B kicks.',
+        'Stick or d-pad moves. A punches, B kicks, X swaps weapon.',
         'Y finishes a level waiting on a chest. Select changes difficulty.',
-        'Touch: thumbstick, Punch, Kick and a pause button.',
+        'Touch: thumbstick, Punch, Kick, pause. Tap a weapon slot to swap.',
         'Touch: tap Finish level when a chest is waiting.',
       ] },
     ],
@@ -99,9 +99,28 @@ export const TIPS_PAGES = [
       { title: 'Good to know', items: [
         'Punch swings or fires your weapon. Kick stays a kick.',
         'Weapons carry to the next level and are saved. A spent one breaks.',
-        `Weapon chests are on ${WEAPON_CHEST_LEVELS.length} levels. Opening one swaps your weapon.`,
+        `Weapon chests are on ${WEAPON_CHEST_LEVELS.length} levels. Opening one adds a weapon.`,
         `Staff chests are on levels ${list(STAFF_CHEST_LEVELS)}. A boss takes ${bossShare} per bolt.`,
-        'A hero with the staff cannot open weapon chests. The partner can.',
+        'Staff in hand: you cannot open weapon chests. The partner can.',
+      ] },
+    ],
+  },
+  {
+    id: 'stock', heading: 'Carrying weapons',
+    columns: [
+      { title: 'Swap and save', items: [
+        `Carry up to ${MAX_STOCK} weapons plus your fists.`,
+        { keys: [cap(KEYMAPS.p1.swap[0]), cap(KEYMAPS.p2.swap[0])], text: 'Swap (Player 1, Player 2). Pad: X.' },
+        'Touch: tap a slot in the strip under your health bar.',
+        'Swapping goes fists, then each weapon in turn, then fists again.',
+        'Fists spend nothing. Swap to them to save a weapon.',
+      ] },
+      { title: 'Picking up', items: [
+        'A new weapon is selected at once. The old one stays in your stock.',
+        'Picking up the same weapon again refills its uses.',
+        'A full stock drops its weakest weapon. The staff is never dropped.',
+        'A spent weapon breaks and you are back on fists.',
+        'Swap away from the staff to open a weapon chest, or let the partner.',
       ] },
     ],
   },

@@ -1,4 +1,6 @@
-// Weapons: pure data + helpers (no DOM). One weapon is held at a time (fighter.weapon = {id, uses}).
+// Weapons: pure data + helpers (no DOM). A hero carries a stock of up to MAX_STOCK weapons ({id, uses}) plus FISTS:
+// fighter.stock = [...], fighter.selected = index into the stock or -1 for fists. fighter.weapon is the selected weapon
+// ({id, uses}) or null (a getter/setter kept so older code paths keep working).
 // `attack` replaces the punch attack descriptor (see combat.attackSpec); projectile weapons carry their own numbers.
 // Kick is never changed by a weapon.
 
@@ -67,4 +69,80 @@ export function sanitizeWeapon(raw) {
   if (!raw || typeof raw !== 'object' || !isWeaponId(raw.id)) return null;
   if (typeof raw.uses !== 'number' || !Number.isFinite(raw.uses)) return null;
   return { id: raw.id, uses: Math.min(WEAPONS[raw.id].uses, Math.max(1, Math.floor(raw.uses))) };
+}
+
+// ---- the weapon stock ----
+export const MAX_STOCK = 3;       // weapons a hero can carry (fists are always available on top of these)
+export const SWAP_LOCKOUT = 0.25; // s after a swap before the next one counts
+
+const cleanEntry = (raw) => sanitizeWeapon(raw);
+
+// For saved data and carried weapons: {stock: [{id, uses}...<=MAX_STOCK], selected: -1..len-1}.
+// Accepts the old single-weapon shape ({id, uses} or null; it becomes a stock of one, selected) and tolerates anything else.
+// Unknown ids and bad uses are dropped, duplicates of one id merge (more uses win, first position kept), the stock is cut to MAX_STOCK.
+export function sanitizeLoadout(raw) {
+  const empty = () => ({ stock: [], selected: -1 });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty();
+  let list, sel;
+  if (Array.isArray(raw.stock)) { list = raw.stock; sel = raw.selected; }
+  else if (typeof raw.id === 'string') { list = [raw]; sel = 0; } // old shape
+  else return empty();
+  const stock = [];
+  let mapped = -1;
+  list.forEach((entry, i) => {
+    const w = cleanEntry(entry);
+    if (!w) return;
+    let at = stock.findIndex((x) => x.id === w.id);
+    if (at >= 0) stock[at].uses = Math.max(stock[at].uses, w.uses);
+    else if (stock.length < MAX_STOCK) { stock.push(w); at = stock.length - 1; }
+    else return;
+    if (i === sel) mapped = at;
+  });
+  let selected;
+  if (typeof sel === 'number' && Number.isFinite(sel)) {
+    const k = Math.floor(sel);
+    selected = k < 0 ? -1 : mapped >= 0 ? mapped : k >= list.length ? stock.length - 1 : -1; // past the end: the last one; a dropped one: fists
+  } else selected = stock.length ? 0 : -1; // garbage selection: keep the first weapon in hand
+  if (selected >= stock.length) selected = stock.length - 1;
+  return { stock, selected };
+}
+
+// What a hero carries now, as a plain copy (for saving).
+export function loadoutOf(f) {
+  return sanitizeLoadout({ stock: (f.stock ?? []).map((w) => ({ ...w })), selected: f.selected ?? -1 });
+}
+
+// Which slot a grant of `id` would use: its own slot (refill), a free slot, or the weakest non-staff slot; -1 if none.
+export function grantSlot(stock, id) {
+  const same = stock.findIndex((w) => w.id === id);
+  if (same >= 0) return same;
+  if (stock.length < MAX_STOCK) return stock.length;
+  let best = -1;
+  stock.forEach((w, i) => { if (w.id !== 'staff' && (best < 0 || w.uses < stock[best].uses)) best = i; }); // ties: the lower (older) slot
+  return best;
+}
+export function canTakeWeapon(f, id) { return grantSlot(f.stock, id) >= 0; }
+
+// Adds weapon `id` at full uses and selects it. Same id: refills that slot. Full: replaces the weakest non-staff slot (never the staff).
+// Returns {kind: 'add'|'refill'|'replace'|'none', slot, dropped: id|null}.
+export function grantWeapon(f, id) {
+  const slot = grantSlot(f.stock, id);
+  if (slot < 0) return { kind: 'none', slot: -1, dropped: null };
+  const old = f.stock[slot];
+  f.stock[slot] = createWeapon(id);
+  f.selected = slot;
+  return { kind: old ? (old.id === id ? 'refill' : 'replace') : 'add', slot, dropped: old && old.id !== id ? old.id : null };
+}
+
+// The next selection when cycling: fists -> slot 0 -> 1 -> 2 -> fists, skipping empty slots. null when there is nothing to swap to.
+export function nextSelection(f) {
+  if (!f.stock.length) return null;
+  const next = f.selected + 1 >= f.stock.length ? -1 : f.selected + 1;
+  return next === f.selected ? null : next;
+}
+
+// Selected weapon spent: it leaves the stock and the hero is back to fists (not the next weapon).
+export function removeSelected(f) {
+  if (f.selected >= 0) f.stock.splice(f.selected, 1);
+  f.selected = -1;
 }

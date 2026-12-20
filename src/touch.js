@@ -1,5 +1,6 @@
 // On-screen touch controls: pure logic, no DOM. Coordinates are logical 640x360 canvas pixels.
 // Each pointer id is owned by the first control it lands on and keeps it until released.
+import { slotAt } from './stockhud.js';
 export const TOUCH_DEADZONE = 0.3; // same as the gamepad (input.js)
 
 const STICK_R = 44, STICK_HIT = 56, BTN_R = 28, BTN_HIT = 30;
@@ -29,6 +30,7 @@ export function createTouchControls({ players = 1 } = {}) {
   const held = base.map(() => ({ punch: false, kick: false }));
   const stickOwner = base.map(() => null);
   let pause = false;
+  const pendingSlot = base.map(() => null); // a tap on a HUD weapon slot: one selectSlot intent, then cleared
 
   function recompute() {
     for (const h of held) { h.punch = false; h.kick = false; }
@@ -46,6 +48,10 @@ export function createTouchControls({ players = 1 } = {}) {
     pointerDown(id, x, y) {
       if (owners.has(id)) return null;
       if (inRect(PAUSE_RECT, x, y)) { pause = true; return 'pause'; }
+      for (let p = 0; p < base.length; p++) { // the weapon strip under each health bar (44 px slots on touch)
+        const slot = slotAt(p, x, y, true);
+        if (slot !== null) { pendingSlot[p] = slot; return `p${p}.slot${slot}`; }
+      }
       for (let p = 0; p < base.length; p++) {
         if (stickOwner[p] == null && inCircle(base[p].stick, x, y)) {
           owners.set(id, { player: p, control: 'stick' }); stickOwner[p] = id; setKnob(p, x, y);
@@ -72,18 +78,20 @@ export function createTouchControls({ players = 1 } = {}) {
       recompute();
     },
     cancelAll() {
-      owners.clear(); pause = false;
+      owners.clear(); pause = false; pendingSlot.fill(null);
       base.forEach((p, i) => { stickOwner[i] = null; knob[i] = { x: p.stick.x, y: p.stick.y }; });
       recompute();
     },
     intents() {
       return base.map((p, i) => {
         const nx = (knob[i].x - p.stick.x) / p.stick.r, ny = (knob[i].y - p.stick.y) / p.stick.r;
-        return {
+        const out = {
           x: (nx > TOUCH_DEADZONE ? 1 : 0) - (nx < -TOUCH_DEADZONE ? 1 : 0),
           y: (ny > TOUCH_DEADZONE ? 1 : 0) - (ny < -TOUCH_DEADZONE ? 1 : 0),
           punch: held[i].punch, kick: held[i].kick,
         };
+        if (pendingSlot[i] !== null) { out.selectSlot = pendingSlot[i]; pendingSlot[i] = null; }
+        return out;
       });
     },
     layout() {

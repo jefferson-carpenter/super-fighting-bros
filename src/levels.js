@@ -5,6 +5,8 @@ export const CHEST_LEVELS = [4, 13, 17, 26, 38, 45];
 // Weapon chests (random weapon by rarity) on 14 non-boss levels, plus 3 staff chests (always the Witch's staff).
 export const WEAPON_CHEST_LEVELS = [3, 6, 8, 12, 15, 18, 22, 25, 28, 32, 36, 42, 44, 48];
 export const STAFF_CHEST_LEVELS = [21, 34, 46];
+// Hidden weapons caches (never hinted, not in the tips): found by walking back to the left edge at the start of the level.
+export const SECRET_CACHE_LEVELS = [38, 48];
 // Solo play: with one hero there is no partner to share hits, so enemy hp and damage are scaled by this
 // (applied in session.js when players === 1). Added after skill-1 solo bots failed L29 (3/5) and L50 (0/5).
 export const SOLO_EASE = 0.8;
@@ -87,5 +89,6 @@ export function levelConfig(n) {
     hasChest: CHEST_LEVELS.includes(n),
     hasWeaponChest: WEAPON_CHEST_LEVELS.includes(n),
     hasStaffChest: STAFF_CHEST_LEVELS.includes(n),
+    hasCache: SECRET_CACHE_LEVELS.includes(n),
   };
 }

@@ -2,12 +2,15 @@
 import { WORLDS } from './worlds.js';
 import { TOTAL_LEVELS, levelConfig } from './levels.js';
 import { POWERS } from './powers.js';
-import { menuItems, currentDifficulty } from './scenes.js';
-import { canStart } from './save.js';
+import { menuItems, currentDifficulty, activeWorld } from './scenes.js';
+import { mapTarget, worldOf, nodeMarks, MARK_TEXT, FLAVOUR } from './mapgeom.js';
+import { drawWorldMap } from './art/map.js';
 import { CHEST_REVEAL, CHEST_REACH_X } from './session.js';
 import { LANE_TOLERANCE } from './combat.js';
 import { drawWeaponIcon } from './art/weapons.js';
 import { WEAPONS } from './weapons.js';
+import { canTakeWeapon } from './weapons.js';
+import { stripRects, stripBounds, countRect, COUNT_H } from './stockhud.js';
 import { KEYMAPS } from './input.js';
 import { DIFFICULTIES, difficultyOf, DIFFICULTY_IDS } from './difficulty.js';
 import { TIPS_PAGES, TIPS_COUNT, TIPS_LAYOUT, layoutPage } from './tips.js';
@@ -102,12 +105,6 @@ export function menuRects(state) {
   if (!g) return [];
   return menuItems(state).map((label, index) => ({ index, label, x: W / 2 - g.w / 2, y: g.top + index * ((g.h ?? MENU_H) + (g.gap ?? MENU_GAP)), w: g.w, h: g.h ?? MENU_H }));
 }
-const LEVEL_CELL = 44, LEVEL_PAD = 4;
-export function levelCellRect(n) {
-  const x0 = Math.round((W - (10 * LEVEL_CELL + 9 * LEVEL_PAD)) / 2), y0 = 70;
-  const col = (n - 1) % 10, row = Math.floor((n - 1) / 10);
-  return { n, x: x0 + col * (LEVEL_CELL + LEVEL_PAD), y: y0 + row * (LEVEL_CELL + LEVEL_PAD), w: LEVEL_CELL, h: LEVEL_CELL };
-}
 export const FINISH_RECT = { x: 250, y: 296, w: 140, h: 34 }; // touch 'Finish level' button, only during the end-of-level chest wait
 export const BACK_RECT = { x: 40, y: 22, w: 70, h: 44 };
 export const DIFFICULTY_RECT = { x: 428, y: 22, w: 168, h: 44 }; // level select: cycles Easy / Normal / Hard
@@ -125,8 +122,7 @@ export function tapTarget(state, x, y) {
   if (s === 'levelSelect') {
     if (view.touch && inRect(BACK_RECT, x, y)) return { type: 'back' };
     if (inRect(DIFFICULTY_RECT, x, y)) return { type: 'difficulty' };
-    for (let n = 1; n <= TOTAL_LEVELS; n++) if (inRect(levelCellRect(n), x, y)) return { type: 'level', n };
-    return null;
+    return mapTarget(state.mapView, activeWorld(state), x, y); // {type:'island', world} on the sea map, {type:'level', n} on a trail
   }
   if (s === 'howToPlay') { for (const r of tipsRects(state)) if (inRect(r, x, y)) return r.target; return null; }
   if (s === 'title' && view.touch && view.fullscreen && inRect(FULLSCREEN_RECT, x, y)) return { type: 'fullscreen' };
@@ -207,33 +203,71 @@ export function drawDifficultyPicker(ctx, state, t) {
   text(ctx, 'Enter to select, Esc to go back', W / 2, 330, { size: 11, align: 'center', color: COLORS.dim, weight: '500' });
 }
 
-export function drawLevelSelect(ctx, state, t) {
-  drawPanel(ctx, 30, 20, 580, 320, { alpha: 0.94 });
-  text(ctx, 'Choose a level', W / 2, 50, { size: 20, align: 'center' });
+// A small cyan star: the secret cache of this level was found (a different colour from the gold 'Chest' label).
+export function drawCacheMark(ctx, cx, cy) {
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 2.6 : 6; ctx[i ? 'lineTo' : 'moveTo'](cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fillStyle = '#7fe0ff'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = '#0b2433'; ctx.stroke();
+  ctx.restore();
+}
+
+// Level select = the world map. art/map.js paints the sea map / island trail; this adds the header, the buttons, the info line and the key hint.
+const HEADER_CX = (BACK_RECT.x + BACK_RECT.w + DIFFICULTY_RECT.x) / 2;
+export function levelInfoLines(state, n) {
+  const cfg = levelConfig(n), w = WORLDS[cfg.world], p = state.progress;
+  const marks = nodeMarks(p, n).filter((m) => m !== 'cleared').map((m) => MARK_TEXT[m]);
+  let status;
+  if (n > p.highestUnlocked) status = `Locked: clear level ${n - 1} first`;
+  else if (n === p.highestUnlocked) status = 'Next to play';
+  else status = 'Cleared';
+  if (cfg.isBoss) status += ` · Boss: ${w.bossName}`;
+  return { title: `Level ${n} · ${cfg.islandName}`, detail: [status, ...marks].join(' · ') };
+}
+function toastPill(ctx, toast) {
+  const a = Math.min(1, toast.left / 0.5);
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.font = `800 15px ${FONT}`;
+  const tw = ctx.measureText ? num(ctx.measureText(toast.text)?.width, 200) : 200, w = Math.max(160, tw + 36);
+  drawPanel(ctx, W / 2 - w / 2, 160, w, 34, { glow: false, radius: 9, alpha: 0.96 });
+  text(ctx, toast.text, W / 2, 177, { size: 15, align: 'center', color: '#f2c14e', weight: '800', baseline: 'middle' });
+  ctx.restore();
+}
+const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
+export function drawLevelSelect(ctx, state, t, opts = {}) {
+  drawWorldMap(ctx, state, t, { backdrops: opts.backdrops, reduced: !!state.reducedMotion });
+  const overview = state.mapView === 'overview';
+  const p = state.progress, world = overview ? state.mapWorld : worldOf(state.cursor), zooming = !!state.zoom && !state.reducedMotion;
+  // header
+  drawPanelLite(ctx, HEADER_CX - 150, 16, 300, 48);
+  if (overview) {
+    text(ctx, 'Choose an island', HEADER_CX, 36, { size: 19, align: 'center', baseline: 'middle', weight: '800' });
+    text(ctx, p.gameCleared ? 'All islands cleared' : `Reached level ${p.highestUnlocked} of ${TOTAL_LEVELS}`, HEADER_CX, 54, { size: 12, align: 'center', baseline: 'middle', color: COLORS.dim, weight: '500' });
+  } else {
+    text(ctx, WORLDS[world].name, HEADER_CX, 36, { size: 19, align: 'center', baseline: 'middle', weight: '800' });
+    text(ctx, FLAVOUR[world], HEADER_CX, 54, { size: 12, align: 'center', baseline: 'middle', color: COLORS.dim, weight: '500' });
+  }
   const dr = DIFFICULTY_RECT;
   drawButton(ctx, `Difficulty: ${difficultyOf(currentDifficulty(state)).name}`, dr.x, dr.y, dr.w, dr.h, !!state.diffFocus);
   if (view.touch) drawButton(ctx, 'Back', BACK_RECT.x, BACK_RECT.y, BACK_RECT.w, BACK_RECT.h, false);
-  const cell = LEVEL_CELL;
-  for (let n = 1; n <= TOTAL_LEVELS; n++) {
-    const { x, y } = levelCellRect(n);
-    const open = canStart(state.progress, n);
-    const boss = n % 10 === 0;
-    const sel = n === state.cursor && !state.diffFocus;
-    ctx.save();
-    roundRect(ctx, x, y, cell, cell, 6);
-    ctx.fillStyle = open ? (boss ? '#3a2a30' : '#223144') : '#121a24'; ctx.fill();
-    ctx.lineWidth = 2; ctx.strokeStyle = open ? steelGradient(ctx, y, y + cell) : '#2a3440'; ctx.stroke();
-    if (sel) { ctx.strokeStyle = COLORS.rim; ctx.shadowColor = COLORS.rim; ctx.shadowBlur = 10; ctx.lineWidth = 2; roundRect(ctx, x - 1, y - 1, cell + 2, cell + 2, 7); ctx.stroke(); }
-    ctx.restore();
-    text(ctx, String(n), x + cell / 2, y + 22, { size: 16, align: 'center', color: open ? COLORS.text : '#47525f' });
-    if (!open) text(ctx, 'Locked', x + cell / 2, y + 37, { size: 11, align: 'center', color: '#47525f', weight: '500' });
-    else if (boss) text(ctx, 'Boss', x + cell / 2, y + 37, { size: 11, align: 'center', color: '#ff9aa4' });
-    else if (state.progress.chestsFound.includes(n) || (state.progress.weaponChestsFound ?? []).includes(n)) text(ctx, 'Chest', x + cell / 2, y + 37, { size: 11, align: 'center', color: '#f2c14e' });
+  if (!overview && !zooming) { // info line for the level under the cursor
+    const info = levelInfoLines(state, clampLevel(state.cursor));
+    drawPanelLite(ctx, W / 2 - 230, 278, 460, 42);
+    text(ctx, info.title, W / 2, 293, { size: 14, align: 'center', baseline: 'middle', weight: '800' });
+    text(ctx, info.detail, W / 2, 310, { size: 11, align: 'center', baseline: 'middle', color: '#b6c6d8', weight: '500' });
   }
-  const cfg = levelConfig(state.cursor);
-  const w = WORLDS[cfg.world];
-  text(ctx, `${w.name} · ${cfg.islandName}`, W / 2, 330, { size: 13, align: 'center', color: COLORS.dim, weight: '500' });
-  if (!view.touch) text(ctx, 'Tab or up: difficulty', 44, 330, { size: 12, color: COLORS.dim, weight: '500' });
+  const hint = view.touch ? (overview ? 'Tap an island to explore it' : 'Tap a level to play it')
+    : (overview ? 'Left and right choose, Enter to open, Esc for the title, Tab for difficulty' : 'Left and right choose, Enter to play, Esc for the map, Tab for difficulty');
+  text(ctx, hint, W / 2, 336, { size: 11, align: 'center', baseline: 'middle', color: '#c3d0de', weight: '500' });
+  if (state.toast) toastPill(ctx, state.toast);
+}
+function clampLevel(n) { return Math.min(TOTAL_LEVELS, Math.max(1, Math.floor(num(n, 1)))); }
+// A dark rounded plate behind text that sits on the map (keeps it readable on any backdrop).
+function drawPanelLite(ctx, x, y, w, h) {
+  ctx.save();
+  roundRect(ctx, x, y, w, h, 10); ctx.fillStyle = 'rgba(9,14,22,0.82)'; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = steelGradient(ctx, y, y + h); ctx.stroke();
+  ctx.restore();
 }
 
 export function drawWorldIntro(ctx, state, t) {
@@ -258,6 +292,7 @@ export function drawResults(ctx, state) {
   text(ctx, `${cfg.islandName}${state.chestOpened || state.weaponChestOpened ? ' · Secret chest found' : ''}`, W / 2, 125, { size: 13, align: 'center', color: COLORS.dim, weight: '500' });
   text(ctx, `Difficulty: ${difficultyOf(state.session?.difficulty ?? currentDifficulty(state)).name}`, W / 2, 142, { size: 12, align: 'center', color: COLORS.dim, weight: '500' });
   drawMenu(ctx, menuItems(state), state.index, W / 2, 150);
+  if (state.cacheOpened) text(ctx, 'Secret cache found', W / 2, 292, { size: 13, align: 'center', color: '#7fe0ff', weight: '700' });
 }
 
 export function drawGameOver(ctx, state) {
@@ -332,20 +367,71 @@ function drawPlayerHud(ctx, f, x, name, color, mirror, flash = 0, t = 0, powerMa
   }
   let i = 0;
   for (const id of Object.keys(f.powers)) { drawPowerIcon(ctx, id, f.powers[id], bx + 10 + i * 24, 50, powerMax); i++; }
-  if (f.weapon && WEAPONS[f.weapon.id]) drawWeaponHud(ctx, f.weapon, bx + 90, 50, t);
 }
 
 // Held weapon: icon and uses left under the health bar. At 20% or less of the uses the count blinks red.
 export const LOW_USES_FRACTION = 0.2;
 export function weaponIsLow(w) { return w.uses <= Math.ceil(WEAPONS[w.id].uses * LOW_USES_FRACTION); }
-function drawWeaponHud(ctx, w, x, y, t) {
-  const low = weaponIsLow(w), on = !low || Math.floor(t * 4) % 2 === 0;
-  ctx.save();
-  roundRect(ctx, x - 12, y - 10, 46, 20, 5); ctx.fillStyle = 'rgba(5,8,13,0.7)'; ctx.fill();
-  ctx.lineWidth = 1; ctx.strokeStyle = low ? '#e0503c' : COLORS.steelLo; ctx.stroke();
+
+// The weapon strip under each health bar: FISTS then the 3 stock slots. The selected slot glows in the hero colour and its
+// uses count sits under it (blinking red when low). Empty slots are dim outlines. On touch the slots are 44 px tap targets.
+function drawFist(ctx, cx, cy, size, color) {
+  const k = size / 20;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(k, k);
+  roundRect(ctx, -7, -5, 14, 11, 3); ctx.fillStyle = color; ctx.fill();
+  ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(5,8,13,0.7)';
+  for (const x of [-2.5, 0.5, 3.5]) { ctx.beginPath(); ctx.moveTo(x, -5); ctx.lineTo(x, -1); ctx.stroke(); }
+  roundRect(ctx, -5, 6, 10, 3, 1.5); ctx.fillStyle = color; ctx.fill();
   ctx.restore();
-  drawWeaponIcon(ctx, w.id, x, y, 20, t);
-  if (on) text(ctx, String(w.uses), x + 12, y + 0.5, { size: 12, baseline: 'middle', color: low ? '#ff6a5a' : COLORS.text, weight: '800' });
+}
+export function drawWeaponStrip(ctx, f, player, tint, state, t = 0) {
+  const touch = !!view.touch, iconSize = touch ? 28 : 20;
+  const fx = state?.stockFx?.[f.id];
+  const stock = f.stock ?? (f.weapon ? [f.weapon] : []), selected = f.stock ? f.selected : f.weapon ? 0 : -1; // a plain {weapon} object still draws
+  for (const r of stripRects(player, touch)) {
+    const sel = r.slot === selected, w = r.slot >= 0 ? stock[r.slot] : null, empty = r.slot >= 0 && !w;
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    ctx.save();
+    roundRect(ctx, r.x, r.y, r.w, r.h, 5); ctx.fillStyle = sel ? 'rgba(15,23,34,0.92)' : 'rgba(5,8,13,0.7)'; ctx.fill();
+    if (empty) ctx.globalAlpha = 0.45;
+    ctx.lineWidth = sel ? 2.5 : 1; ctx.strokeStyle = sel ? tint : COLORS.steelLo;
+    if (sel) { ctx.shadowColor = tint; ctx.shadowBlur = 6; }
+    if (empty) ctx.setLineDash?.([3, 3]);
+    roundRect(ctx, r.x, r.y, r.w, r.h, 5); ctx.stroke();
+    ctx.restore();
+    if (w && WEAPONS[w.id]) drawWeaponIcon(ctx, w.id, cx, cy, iconSize, t);
+    else if (r.slot === -1) drawFist(ctx, cx, cy, iconSize, f.alive ? '#e8c9a0' : COLORS.dim);
+    if (fx && fx.slot === r.slot) { // a short flash on the slot just chosen or filled
+      ctx.save(); ctx.globalAlpha = Math.max(0, 0.55 * (1 - fx.age / 0.35)); roundRect(ctx, r.x, r.y, r.w, r.h, 5); ctx.fillStyle = '#fff'; ctx.fill(); ctx.restore();
+    }
+    if (sel && w) {
+      const low = weaponIsLow(w), on = !low || Math.floor(t * 4) % 2 === 0;
+      const c = countRect(player, r.slot, touch);
+      if (on) text(ctx, String(w.uses), c.x + c.w / 2, c.y + c.h / 2 + 1, { size: 11, align: 'center', baseline: 'middle', color: low ? '#ff6a5a' : COLORS.text, weight: '800' });
+    }
+  }
+}
+
+// What to press to swap, by input in use (the first time a hero has a weapon to put away).
+export function swapHintText(id) {
+  if (view.touch) return 'Tap a slot to swap weapons';
+  if (view.pad) return 'X: swap weapon';
+  return `${KEYMAPS[id]?.swap?.[0] === 'Semicolon' ? ';' : String(KEYMAPS[id]?.swap?.[0] ?? 'KeyH').replace('Key', '')}: swap weapon`;
+}
+function drawSwapHint(ctx, state) {
+  const h = state?.stockHint;
+  if (!h) return;
+  const player = h.id === 'p2' ? 1 : 0, b = stripBounds(player, !!view.touch);
+  const str = swapHintText(h.id);
+  ctx.save(); ctx.font = `700 11px ${FONT}`;
+  const w = ctx.measureText(str).width + 14, y = b.y + b.h + COUNT_H + 2;
+  const x = player === 0 ? b.x : b.x + b.w - w;
+  ctx.globalAlpha = Math.min(1, h.left / 0.5);
+  roundRect(ctx, x, y, w, 18, 6); ctx.fillStyle = 'rgba(8,12,20,0.9)'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#f2c14e'; ctx.stroke();
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha = Math.min(1, h.left / 0.5);
+  text(ctx, str, x + w / 2, y + 9.5, { size: 11, align: 'center', baseline: 'middle', color: '#fff3c4', weight: '700' });
+  ctx.restore();
 }
 
 // "Press F to open" above a revealed, unopened chest (what to press follows the input in use).
@@ -367,14 +453,17 @@ export function chestHintFor(session, chest) {
 }
 export function chestHints(session) {
   const out = [];
-  for (const c of session.chests ?? (session.chest ? [session.chest] : [])) {
+  const cache = session.cache && session.cache.revealed ? [session.cache] : []; // nothing hints at the secret cache before it is found
+  for (const c of [...(session.chests ?? (session.chest ? [session.chest] : [])), ...cache]) {
     if (c.opened || c.hidden) continue;
     if (!session.fighters.some((f) => f.alive && Math.abs(f.x - c.x) <= CHEST_REVEAL)) continue;
     let text = chestHintFor(session, c);
-    if (c.kind === 'weapon') {
+    if (c.kind === 'weapon' || c.kind === 'cache') {
+      const takes = (f) => c.kind === 'cache' || canTakeWeapon(f, c.weaponId);
       const alive = session.fighters.filter((f) => f.alive);
+      // a hero with the staff SELECTED cannot open it (accidental-open protection): swap to fists or another weapon first
       const holder = alive.some((f) => f.weapon?.id === 'staff' && inReach(f, c));
-      if (holder) text = alive.some((f) => f.weapon?.id !== 'staff') ? 'Keep your staff (partner can open)' : 'Finish when ready';
+      if (holder) text = alive.some((f) => f.weapon?.id !== 'staff' && takes(f)) ? 'Keep your staff (partner can open) or swap' : 'Swap away from your staff to open';
     }
     out.push({ chest: c, text });
   }
@@ -425,6 +514,9 @@ export function drawHud(ctx, session, state, t = 0) {
   const flashOf = (f) => (state?.healFx ?? []).reduce((m, h) => (h.by === f.id && h.age < HEAL_FLASH_TIME ? Math.max(m, 1 - h.age / HEAL_FLASH_TIME) : m), 0);
   drawPlayerHud(ctx, a, 8, 'Player 1', COLORS.p1, false, flashOf(a), t, pmax);
   if (b) drawPlayerHud(ctx, b, W - 8 - 170, 'Player 2', COLORS.p2, true, flashOf(b), t, pmax);
+  drawWeaponStrip(ctx, a, 0, COLORS.p1, state, t);
+  if (b) drawWeaponStrip(ctx, b, 1, COLORS.p2, state, t);
+  drawSwapHint(ctx, state);
   const cfg = session.cfg, w = WORLDS[cfg.world];
   drawPanel(ctx, 196, 4, 248, 40, { radius: 8, glow: false, alpha: 0.85 });
   text(ctx, w.name, W / 2, 20, { size: 13, align: 'center', weight: '800' });

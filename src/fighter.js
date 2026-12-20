@@ -1,5 +1,6 @@
 import { STAGE, attackSpec, HURT_TIME } from './combat.js';
 import { modifiers } from './powers.js';
+import { MAX_STOCK } from './weapons.js';
 
 const WALK_X = 180;
 const WALK_Y = 120;
@@ -10,7 +11,15 @@ export function createFighter({ id, x, y }) {
     id, x, y, vx: 0, facing: 1,
     hp: 100, maxHp: 100, alive: true,
     state: 'idle', stateTime: 0, invuln: 0,
-    powers: {}, weapon: null, swings: 0, weaponLock: 0,
+    powers: {}, stock: [], selected: -1, swings: 0, weaponLock: 0, swapLock: 0,
+    // the selected weapon ({id, uses}) or null for fists. Setting it puts a weapon in the selected slot (or a free one), null drops the selected one.
+    get weapon() { return this.stock[this.selected] ?? null; },
+    set weapon(w) {
+      if (!w) { if (this.selected >= 0) this.stock.splice(this.selected, 1); this.selected = -1; }
+      else if (this.selected >= 0) this.stock[this.selected] = w;
+      else if (this.stock.length < MAX_STOCK) { this.stock.push(w); this.selected = this.stock.length - 1; }
+      else { this.stock[0] = w; this.selected = 0; }
+    },
     get shielded() { return (this.powers.shield ?? 0) > 0; },
   };
 }

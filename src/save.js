@@ -1,5 +1,5 @@
-import { TOTAL_LEVELS } from './levels.js';
-import { sanitizeWeapon } from './weapons.js';
+import { TOTAL_LEVELS, SECRET_CACHE_LEVELS } from './levels.js';
+import { sanitizeLoadout } from './weapons.js';
 import { sanitizeDifficulty, DEFAULT_DIFFICULTY } from './difficulty.js';
 
 const KEY = 'sfb-progress-v1';
@@ -11,9 +11,10 @@ const defaultStorage = () => {
   }
 };
 const validLevel = (n) => Number.isInteger(n) && n >= 1 && n <= TOTAL_LEVELS;
-const noWeapons = () => ({ p1: null, p2: null });
-const fresh = () => ({ highestUnlocked: 1, chestsFound: [], weaponChestsFound: [], weapons: noWeapons(), difficulty: DEFAULT_DIFFICULTY });
-const copyWeapons = (w) => ({ p1: sanitizeWeapon(w?.p1), p2: sanitizeWeapon(w?.p2) });
+const noWeapons = () => ({ p1: sanitizeLoadout(null), p2: sanitizeLoadout(null) });
+const fresh = () => ({ highestUnlocked: 1, chestsFound: [], weaponChestsFound: [], cachesFound: [], weapons: noWeapons(), difficulty: DEFAULT_DIFFICULTY, gameCleared: false });
+// each hero: {stock: [{id, uses} x up to 3], selected: -1..2}; the older single-weapon shape ({id, uses} or null) migrates into a stock of one
+const copyWeapons = (w) => ({ p1: sanitizeLoadout(w?.p1), p2: sanitizeLoadout(w?.p2) });
 
 function sanitize(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fresh();
@@ -21,7 +22,8 @@ function sanitize(raw) {
   const highestUnlocked = Math.min(TOTAL_LEVELS, Math.max(1, Math.floor(raw.highestUnlocked)));
   const chests = Array.isArray(raw.chestsFound) ? raw.chestsFound.filter(validLevel) : [];
   const wchests = Array.isArray(raw.weaponChestsFound) ? raw.weaponChestsFound.filter(validLevel) : [];
-  return { highestUnlocked, chestsFound: [...new Set(chests)], weaponChestsFound: [...new Set(wchests)], weapons: copyWeapons(raw.weapons), difficulty: sanitizeDifficulty(raw.difficulty) }; // older saves have no weapons or difficulty
+  const caches = Array.isArray(raw.cachesFound) ? raw.cachesFound.filter((n) => SECRET_CACHE_LEVELS.includes(n)) : []; // older saves have none
+  return { highestUnlocked, chestsFound: [...new Set(chests)], weaponChestsFound: [...new Set(wchests)], cachesFound: [...new Set(caches)], weapons: copyWeapons(raw.weapons), difficulty: sanitizeDifficulty(raw.difficulty), gameCleared: raw.gameCleared === true }; // older saves have no weapons or difficulty
 }
 
 export function loadProgress(storage = defaultStorage()) {
@@ -45,11 +47,11 @@ export function saveProgress(p, storage = defaultStorage()) {
 }
 
 export function completeLevel(p, level) {
-  if (!validLevel(level)) return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], weapons: copyWeapons(p.weapons) };
+  if (!validLevel(level)) return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], cachesFound: [...(p.cachesFound ?? [])], weapons: copyWeapons(p.weapons) };
   return {
     ...p,
     chestsFound: [...p.chestsFound],
-    weaponChestsFound: [...(p.weaponChestsFound ?? [])],
+    weaponChestsFound: [...(p.weaponChestsFound ?? [])], cachesFound: [...(p.cachesFound ?? [])],
     weapons: copyWeapons(p.weapons),
     highestUnlocked: Math.max(p.highestUnlocked, Math.min(TOTAL_LEVELS, level + 1)),
   };
@@ -64,10 +66,10 @@ export function markChest(p, level) {
   return { ...p, chestsFound: [...p.chestsFound, level] };
 }
 
-// The weapons the heroes finish a level with ({p1, p2}; a missing or unknown one is none). Solo passes only p1 and keeps p2 as it was.
+// The stocks the heroes finish a level with ({p1, p2} loadouts; a missing or unknown one is empty). Solo passes only p1 and keeps p2 as it was.
 export function setWeapons(p, weapons, { solo = false } = {}) {
   const next = copyWeapons(weapons);
-  return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], weapons: solo ? { p1: next.p1, p2: sanitizeWeapon(p.weapons?.p2) } : next };
+  return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], cachesFound: [...(p.cachesFound ?? [])], weapons: solo ? { p1: next.p1, p2: sanitizeLoadout(p.weapons?.p2) } : next };
 }
 
 // A weapon (or staff) chest that was opened in a level the heroes then won stays found: it starts open, with no refill.
@@ -79,5 +81,22 @@ export function markWeaponChest(p, level) {
 
 // The chosen difficulty ('easy' | 'normal' | 'hard'); anything else becomes normal. Shared by every level, like the unlocks.
 export function setDifficulty(p, difficulty) {
-  return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], weapons: copyWeapons(p.weapons), difficulty: sanitizeDifficulty(difficulty) };
+  return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], cachesFound: [...(p.cachesFound ?? [])], weapons: copyWeapons(p.weapons), difficulty: sanitizeDifficulty(difficulty) };
+}
+
+// Has the secret weapons cache of this level been opened in a level the heroes then won? (Only levels in SECRET_CACHE_LEVELS have one.)
+export function hasCache(p, level) {
+  return SECRET_CACHE_LEVELS.includes(level) && (p?.cachesFound ?? []).includes(level);
+}
+
+// Records an opened cache (a win only). Other levels are ignored.
+export function markCache(p, level) {
+  const list = p.cachesFound ?? [];
+  if (!SECRET_CACHE_LEVELS.includes(level) || list.includes(level)) return { ...p, cachesFound: [...list] };
+  return { ...p, cachesFound: [...list, level] };
+}
+
+// Level 50 was won at some point (the save cannot otherwise tell 'reached' from 'beaten' for the last level). Never cleared.
+export function markGameCleared(p) {
+  return { ...p, chestsFound: [...p.chestsFound], weaponChestsFound: [...(p.weaponChestsFound ?? [])], cachesFound: [...(p.cachesFound ?? [])], weapons: copyWeapons(p.weapons), gameCleared: true };
 }

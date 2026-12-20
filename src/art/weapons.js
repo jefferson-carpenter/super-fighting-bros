@@ -236,6 +236,73 @@ export function drawWeaponChest(ctx, chest, t = 0) {
   ctx.restore();
 }
 
+// ---- the secret cache ---------------------------------------------------------------------------
+// cache = { x, y, revealed, opened, near }. A teal steel crate with crossed swords on the lid (the weapon chest is red steel, the
+// power chest wood and gold). Not drawn until revealed. Opened (this run, or a replay of a level already won with it found): the lid
+// stands open on an empty, dark inside with no sparkle.
+export function drawCache(ctx, cache, t = 0) {
+  if (!cache || cache.revealed !== true) return;
+  t = num(t);
+  const opened = !!cache.opened, near = !!cache.near && !opened;
+  const steel = '#6f8f9c', dark = '#34505c', trim = '#7fe0ff', plank = '#42606c';
+  ctx.save();
+  ctx.translate(num(cache.x), num(cache.y));
+  ctx.beginPath(); ctx.ellipse(0, 0, 24, 5.5, 0, 0, TAU); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+  if (near) {
+    const pulse = 0.5 + 0.5 * Math.sin(t * 8);
+    glow(ctx, 0, -12, 36 + 6 * pulse, '#ffffff', 0.45 + 0.3 * pulse);
+    glow(ctx, 0, -12, 28 + 4 * pulse, trim, 0.5 + 0.25 * pulse);
+  } else if (!opened) glow(ctx, 0, -10, 26, trim, 0.16 + 0.1 * (0.5 + 0.5 * Math.sin(t * 3.2)));
+  const lid = (dy) => {
+    ctx.save(); ctx.translate(0, dy);
+    box(ctx, -18, -7, 36, 7, plank);
+    box(ctx, -18, -7, 4, 7, steel); box(ctx, 14, -7, 4, 7, steel);
+    ctx.restore();
+  };
+  if (opened) { ctx.save(); ctx.translate(-18, -17); ctx.rotate(-1.75); ctx.translate(18, 0); lid(0); ctx.restore(); }
+  box(ctx, -17, -17, 34, 17, dark);
+  for (const y of [-11.5, -5.5]) { ctx.beginPath(); ctx.moveTo(-16.5, y); ctx.lineTo(16.5, y); ctx.lineWidth = 0.8; ctx.strokeStyle = 'rgba(10,20,26,0.55)'; ctx.stroke(); }
+  for (const bx of [-17, 13.2]) box(ctx, bx, -17, 3.8, 17, steel);
+  for (const cx of [-15, 15]) { circle(ctx, cx, -3, 1.4); ctx.fillStyle = '#d9e2ec'; ctx.fill(); }
+  if (opened) {
+    ctx.beginPath(); ctx.ellipse(0, -17, 15, 3, 0, 0, TAU); ctx.fillStyle = '#10181c'; ctx.fill();
+  } else {
+    lid(-17);
+    // crossed swords on the lid
+    ctx.save(); ctx.translate(0, -20.5); ctx.lineCap = 'round';
+    for (const k of [-1, 1]) {
+      ctx.save(); ctx.rotate(k * 0.62);
+      ctx.beginPath(); ctx.moveTo(0, -5.5); ctx.lineTo(0, 4); ctx.lineWidth = 2.2; ctx.strokeStyle = '#e9f2f8'; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-2.6, 2.2); ctx.lineTo(2.6, 2.2); ctx.lineWidth = 1.5; ctx.strokeStyle = '#f2c14e'; ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+    const g = 0.5 + 0.5 * Math.sin(t * 3.2);
+    star4(ctx, -12 + 24 * ((t * 0.6) % 1), -14, 2.6 + 2 * g, '#ffffff', 0.4 + 0.4 * g);
+  }
+  ctx.restore();
+}
+
+// fx = { x, y, age } in world space: the discovery glow (call inside the camera translate). A ring and a few sparkles; with reduced
+// motion just one quiet glow that fades.
+export function drawCacheReveal(ctx, fx, opts) {
+  const age = num(fx?.age, -1), dur = 1.4;
+  if (!(age >= 0 && age <= dur)) return;
+  const k = age / dur, reduced = !!opts?.reduced;
+  ctx.save();
+  ctx.translate(num(fx.x), num(fx.y) - 14);
+  glow(ctx, 0, 0, 34, '#7fe0ff', 0.55 * (1 - k));
+  if (!reduced) {
+    const e = 1 - (1 - k) * (1 - k);
+    ctx.beginPath(); ctx.arc(0, 0, R(6 + 36 * e), 0, TAU); ctx.lineWidth = 2.5 * (1 - k) + 0.4; ctx.strokeStyle = hex('#7fe0ff', 1 - k); ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU + hash(i) * 0.5, d = (8 + 34 * e) * (0.6 + 0.6 * hash(i + 9));
+      star4(ctx, Math.cos(a) * d, Math.sin(a) * d - 8 * e, 2 + 3.5 * (1 - k) * hash(i + 3), i % 2 ? '#ffffff' : '#7fe0ff', 1 - k);
+    }
+  }
+  ctx.restore();
+}
+
 // ---- pickup flourish ----------------------------------------------------------------------------
 // fx = { weaponId, x, y (world, the chest), age, duration }. Sparkle burst at the chest (world space; call inside the camera translate).
 export function drawWeaponBurst(ctx, fx, opts) {
@@ -280,7 +347,7 @@ export function drawWeaponPickupBanner(ctx, weaponId, age, opts) {
       if (hash(i * 5 + fl) < 0.45) bolt(ctx, x, 0, x + (hash(fl + i * 3) - 0.5) * 120, 150, i * 31 + fl, 26, hex('#e8c8ff', 0.85), 2.4);
     }
   }
-  ctx.translate(W / 2, staff ? 96 : 84);
+  ctx.translate(W / 2, (staff ? 96 : 84) + num(opts?.dy)); // dy stacks a second banner under the first
   ctx.scale(pop, pop);
   const bw = staff ? 310 : 260, bh = 46;
   ctx.beginPath(); ctx.rect(-bw / 2, -bh / 2, bw, bh);

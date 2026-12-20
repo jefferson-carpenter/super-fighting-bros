@@ -7,7 +7,7 @@ import * as ui from './ui.js';
 import { drawPowerCelebration, drawPowerAura, screenShakeOffset } from './art/powerup.js';
 import * as characters from './art/characters.js';
 import { drawPickup, drawHealNumber, drawHealRing } from './art/pickups.js';
-import { drawWeaponChest, drawHeldWeapon, drawProjectile, drawWeaponBurst, drawWeaponPickupBanner } from './art/weapons.js';
+import { drawWeaponChest, drawHeldWeapon, drawProjectile, drawWeaponBurst, drawWeaponPickupBanner, drawCache, drawCacheReveal } from './art/weapons.js';
 import { drawBackground as drawWorldBackground, drawTitleBackdrop, drawWorldIntroBackdrop } from './art/worlds.js';
 
 const W = 640, H = 360;
@@ -32,7 +32,7 @@ export const artHooks = {
   drawEnemy: characters.drawEnemy,
   drawChest: characters.drawChest,
   drawPickup,
-  drawWeaponChest, drawHeldWeapon, drawProjectile,
+  drawWeaponChest, drawHeldWeapon, drawProjectile, drawCache,
 };
 
 export const DEATH_TIME = 0.5;
@@ -81,13 +81,14 @@ function drawFighterWithAura(ctx, f, t, opts) {
   if (has) drawPowerAura(ctx, f, t, opts);
 }
 
-export function drawSession(ctx, session, t, fx = [], opts, healFx = [], weaponFx = []) {
+export function drawSession(ctx, session, t, fx = [], opts, healFx = [], weaponFx = [], cacheFx = []) {
   const cfg = session.cfg;
   const world = WORLDS[cfg.world];
   artHooks.drawBackground(ctx, { scrollX: session.scrollX, world, cfg, palette: world.palette, t, width: W, height: H, backdrops, reduced: !!opts?.reduced });
   ctx.save();
   ctx.translate(-Math.round(session.scrollX), 0);
   for (const c of session.chests ?? (session.chest ? [session.chest] : [])) (c.kind === 'weapon' ? artHooks.drawWeaponChest : artHooks.drawChest)(ctx, c, t);
+  if (session.cache) artHooks.drawCache(ctx, session.cache, t);
   const things = [
     ...session.fighters.map((f) => ({ y: f.y, draw: () => drawFighterWithAura(ctx, f, t, opts) })),
     ...session.enemies.map((e) => ({ y: e.y, draw: () => artHooks.drawEnemy(ctx, e, t) })),
@@ -98,6 +99,7 @@ export function drawSession(ctx, session, t, fx = [], opts, healFx = [], weaponF
   for (const th of things) th.draw();
   drawSparks(ctx, fx, session.enemies);
   for (const w of weaponFx) drawWeaponBurst(ctx, w, opts);
+  for (const c of cacheFx) drawCacheReveal(ctx, c, opts);
   for (const h of healFx) { drawHealRing(ctx, h.x, h.y, h.age); drawHealNumber(ctx, h.x, h.y, h.amount, h.age); }
   ctx.restore();
 }
@@ -122,11 +124,11 @@ export function drawFrame(ctx, state, t) {
     const opts = { reduced: !!state.reducedMotion };
     const sh = c ? screenShakeOffset(c, opts) : { x: 0, y: 0 };
     ctx.save(); ctx.translate(sh.x, sh.y);
-    drawSession(ctx, state.session, t, state.fx, opts, state.healFx, state.weaponFx);
+    drawSession(ctx, state.session, t, state.fx, opts, state.healFx, state.weaponFx, state.cacheFx);
     ctx.restore();
     ui.drawHud(ctx, state.session, state, t);
     if (c) drawPowerCelebration(ctx, c, opts);
-    for (const w of state.weaponFx ?? []) drawWeaponPickupBanner(ctx, w.weaponId, w.age, opts);
+    for (const w of state.weaponFx ?? []) drawWeaponPickupBanner(ctx, w.weaponId, w.age, { ...opts, dy: 52 * (w.slot ?? 0) });
     if (s === 'paused') ui.drawPaused(ctx, state);
     else if (s === 'howToPlay') ui.drawHowToPlay(ctx, state, t);
     else if (s === 'results') ui.drawResults(ctx, state);
@@ -134,9 +136,9 @@ export function drawFrame(ctx, state, t) {
     else if (s === 'victory') ui.drawVictory(ctx, state, t);
     return;
   }
-  drawMenuBackdrop(ctx, state, t);
+  if (s !== 'levelSelect') drawMenuBackdrop(ctx, state, t); // level select paints its own map
   if (s === 'title') ui.drawTitle(ctx, state, t);
-  else if (s === 'levelSelect') ui.drawLevelSelect(ctx, state, t);
+  else if (s === 'levelSelect') ui.drawLevelSelect(ctx, state, t, { backdrops });
   else if (s === 'difficulty') ui.drawDifficultyPicker(ctx, state, t);
   else if (s === 'howToPlay') ui.drawHowToPlay(ctx, state, t);
   else if (s === 'worldIntro') ui.drawWorldIntro(ctx, state, t);

@@ -1,19 +1,21 @@
 // Pure helpers that turn raw keys / gamepad state into game intents and menu actions.
-import { intentFromKeys, intentFromGamepad } from './input.js';
-import { handle, setTipsPage } from './scenes.js';
+import { intentFromKeys, intentFromGamepad, KEYMAPS } from './input.js';
+import { handle, setTipsPage, inHitStop, openIsland } from './scenes.js';
 import { tapTarget, FINISH_RECT } from './ui.js';
 import { canStart } from './save.js';
 
-export const IDLE = { x: 0, y: 0, punch: false, kick: false };
+export const IDLE = { x: 0, y: 0, punch: false, kick: false, swap: false };
 
 export function mergeIntents(...list) {
-  const out = { x: 0, y: 0, punch: false, kick: false };
+  const out = { x: 0, y: 0, punch: false, kick: false, swap: false };
   for (const i of list) {
     if (!i) continue;
     out.x = Math.max(-1, Math.min(1, out.x + i.x));
     out.y = Math.max(-1, Math.min(1, out.y + i.y));
     out.punch = out.punch || i.punch;
     out.kick = out.kick || i.kick;
+    out.swap = out.swap || !!i.swap;
+    if (Number.isInteger(i.selectSlot)) out.selectSlot = i.selectSlot; // a touch tap on a weapon slot
   }
   return out;
 }
@@ -34,6 +36,7 @@ export function applyTap(state, x, y) {
   if (t.type === 'fullscreen') return 'fullscreen';
   if (t.type === 'item') { if (state.lockout > 0) return false; state.index = t.index; handle(state, 'confirm'); }
   else if (t.type === 'level') { if (!canStart(state.progress, t.n)) return false; state.cursor = t.n; state.diffFocus = false; handle(state, 'confirm'); }
+  else if (t.type === 'island') { state.diffFocus = false; openIsland(state, t.world); } // a locked island only shows its toast
   else if (t.type === 'page') setTipsPage(state, t.n);
   else handle(state, t.type);
   return true;
@@ -57,7 +60,14 @@ export function touchPointerDown(state, touch, id, x, y) {
 // Per frame: anything but live play releases every touch (pause, results, ...).
 export function touchIntents(state, touch) {
   if (state.scene !== 'play') { touch.cancelAll(); return []; }
+  if (inHitStop(state)) return []; // frozen: a slot tap stays pending (intents() would consume it) until the first live frame
   return touch.intents();
+}
+
+// Swap keys tapped between frames. While the game is frozen for the power hit-stop they stay buffered for the first live frame.
+export function swapTapsFor(state, kb) {
+  if (state.scene === 'play' && inHitStop(state)) return new Set();
+  return kb.takeSwapTaps();
 }
 
 const KEY_ACTIONS = {
@@ -65,7 +75,7 @@ const KEY_ACTIONS = {
   ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
   Enter: 'confirm', Space: 'confirm', KeyF: 'confirm',
 };
-export const GAME_KEYS = new Set([...Object.keys(KEY_ACTIONS), 'Escape', 'Tab', 'KeyG', 'KeyK', 'KeyL']);
+export const GAME_KEYS = new Set([...Object.keys(KEY_ACTIONS), 'Escape', 'Tab', 'KeyG', 'KeyK', 'KeyL', 'KeyH', 'Semicolon']);
 
 export function actionForKey(code, scene) {
   if (scene === 'play') { // F is the P1 punch in play, so it must never act as a menu confirm there
@@ -102,22 +112,28 @@ export function actionsForPad(pad, prev, scene) {
   return out.filter(Boolean);
 }
 
+const SWAP_CODES = new Set([...KEYMAPS.p1.swap, ...KEYMAPS.p2.swap]);
+
 // Keyboard state: pure so modifier and repeat handling can be tested.
 export function createKeyboard() {
   const keys = new Set();
   const suppressed = new Set();
+  let taps = new Set(); // swap keys pressed and released between two frames still count once (the swap is an edge, a quick tap must not be lost)
   return {
     keys,
+    // The swap keys pressed since the last call (then forgotten), as a Set of key codes.
+    takeSwapTaps() { const t = taps; taps = new Set(); return t; },
     down(e, scene) {
       if (e.code === 'MetaLeft' || e.code === 'MetaRight') { keys.clear(); suppressed.clear(); return { preventDefault: false, action: null }; }
       if (e.ctrlKey || e.metaKey || e.altKey) return { preventDefault: false, action: null };
       if (!e.repeat) suppressed.delete(e.code); // fresh press after a missed keyup
+      if (!e.repeat && SWAP_CODES.has(e.code)) taps.add(e.code);
       keys.add(e.code); // repeats too, so a key still held after a blur works again
       const preventDefault = GAME_KEYS.has(e.code);
       return { preventDefault, action: e.repeat ? null : actionForKey(e.code, scene) };
     },
     up(e) { keys.delete(e.code); suppressed.delete(e.code); },
-    clear() { keys.clear(); suppressed.clear(); },
+    clear() { keys.clear(); suppressed.clear(); taps = new Set(); },
     // Keys held right now must be released before they count (no first-frame punch).
     suppressHeld() { for (const k of keys) suppressed.add(k); },
     effective() {

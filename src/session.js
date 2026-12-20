@@ -3,7 +3,7 @@
 import { levelConfig, SOLO_EASE } from './levels.js';
 import { createFighter, stepFighter } from './fighter.js';
 import { STAGE, ATTACKS, LANE_TOLERANCE, rectsOverlap, attackHitbox, attackDamage, applyDamage } from './combat.js';
-import { WEAPONS, createWeapon, rollWeapon, spendUse, sanitizeWeapon } from './weapons.js';
+import { WEAPONS, rollWeapon, spendUse, sanitizeLoadout, canTakeWeapon, grantWeapon, nextSelection, removeSelected, SWAP_LOCKOUT } from './weapons.js';
 import { POWERS, grantPower, tickPowers, modifiers } from './powers.js';
 import { difficultyOf } from './difficulty.js';
 import { createEnemy, createBoss, stepEnemy, ENEMY_TYPES, damageTakenMult } from './enemies.js';
@@ -32,6 +32,15 @@ const PICKUP_EDGE = 20;
 // Weapon chest: between the waves (the wave-3 camera lock shows 960..1600, so x 1100 is 140 px in from the left
 // edge; it is also at the right edge of the wave-2 screen). Never under the power chest at x 800.
 export const WEAPON_CHEST_X = 1100;
+// Secret weapons cache (levels 38 and 48): hidden at the far left. A living hero standing at the left edge of the first
+// screen for CACHE_FIND_TIME s in a row, before the first wave is cleared, reveals it; a punch then opens it.
+export const CACHE_X = 40;               // clear of the power chest (800) and the weapon chest (1100); enemies spawn off the right edge
+export const CACHE_Y = 285;
+export const CACHE_EDGE = 8;             // a hero is "at the edge" when x <= scrollX + this (heroes clamp to scrollX)
+export const CACHE_FIND_TIME = 0.6;      // s of standing there, without leaving, to find it
+export const CACHE_SCROLL_LIMIT = 40;    // never after the camera has moved on
+export const SWAP_PUNCH_LOCK = 0.15; // s after a swap during which a held punch does not fire the new weapon
+export const SWAP_QUEUE_TIME = 0.3;  // a swap pressed mid-swing waits this long for the swing to end
 export const EQUIP_LOCKOUT = 0.4;   // s after taking a weapon during which a held punch does not fire it
 export const BULLET_INVULN = 0.08;   // short invulnerability after a bullet/knife hit, so a stream lands every bullet
 const IDLE_INTENT = { x: 0, y: 0, punch: false, kick: false };
@@ -69,7 +78,7 @@ function splitCounts(total, waves) {
 
 export const BOSS_ASSIST_DELAY = 15, BOSS_ASSIST_HP = 0.4, BOSS_ASSIST_INVULN = 1;
 
-export function createSession({ level, players = 2, chestFound = false, weapons, weaponChestFound = false, rng, pickupRng, weaponRng, difficulty } = {}) {
+export function createSession({ level, players = 2, chestFound = false, weapons, weaponChestFound = false, cacheFound = false, rng, pickupRng, weaponRng, difficulty } = {}) {
   const dif = difficultyOf(difficulty);
   const cfg = levelConfig(level);
   const random = rng ?? mulberry32(level);
@@ -98,7 +107,7 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
   const fighters = [createFighter({ id: 'p1', x: 120, y: 260 })];
   if (players === 2) fighters.push(createFighter({ id: 'p2', x: 80, y: 300 }));
   // carried weapons (from the saved progress): each hero starts with their own, sanitised copy
-  for (const f of fighters) f.weapon = sanitizeWeapon(weapons?.[f.id]);
+  for (const f of fighters) { const l = sanitizeLoadout(weapons?.[f.id]); f.stock = l.stock; f.selected = l.selected; }
 
   const s = {
     cfg, difficulty: dif.id, fighters, enemies: [], wavesPlan, wave: 0, status: 'playing', time: 0, events: [],
@@ -106,6 +115,8 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
     chests: cfg.hasChest ? [{ kind: 'power', x: CHEST_X, y: 270, opened: !!chestFound, hidden: !chestFound }] : [],
     chest: null, // the power chest (alias of chests[0] when there is one)
     pickups: [], projectiles: [],
+    // the secret cache (levels 38, 48 only): not a chest, so it never holds the level end. A replay starts it revealed and already open.
+    cache: cfg.hasCache ? { kind: 'cache', x: CACHE_X, y: CACHE_Y, revealed: !!cacheFound, hidden: !cacheFound, opened: !!cacheFound, near: false } : null,
     finishLevel() { finishLevel(); },
     drainEvents() { const e = s.events; s.events = []; return e; },
     update(dt, intents) { update(s, dt, intents ?? []); },
@@ -176,12 +187,13 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
 
   const closedChests = () => s.chests.filter((c) => !c.opened);
 
+  // A granted weapon is selected at once; the old selection stays in the stock. A full stock loses its weakest non-staff slot.
   function equip(f, weaponId) {
-    if (f.weapon) s.events.push({ type: 'weaponDropped', id: f.id, weaponId: f.weapon.id, x: f.x, y: f.y }); // old one is gone: a puff, no pickup
-    f.weapon = createWeapon(weaponId);
+    const g = grantWeapon(f, weaponId);
+    if (g.dropped) s.events.push({ type: 'weaponDropped', id: f.id, weaponId: g.dropped, x: f.x, y: f.y }); // the replaced one is gone: a puff, no pickup
     // the opening punch is over: the new weapon starts from a clean swing
     f.state = 'idle'; f.stateTime = 0; f.weaponLock = EQUIP_LOCKOUT;
-    s.events.push({ type: 'weaponEquipped', id: f.id, weaponId });
+    s.events.push({ type: 'weaponEquipped', id: f.id, weaponId, slot: g.slot, grant: g.kind });
   }
 
   function openChest(c, opener) {
@@ -199,7 +211,51 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
     for (const g of fighters) { grantPower(g, powerId, dif.powerDuration); s.events.push({ type: 'powerGranted', id: g.id, powerId }); }
   }
 
-  const chestInReach = (f) => s.chests.some((c) => !c.opened && Math.abs(f.x - c.x) <= CHEST_REACH_X && Math.abs(f.y - c.y) <= LANE_TOLERANCE);
+  const cacheOpenable = () => !!s.cache && s.cache.revealed && !s.cache.opened;
+  const chestInReach = (f) => s.chests.some((c) => !c.opened && Math.abs(f.x - c.x) <= CHEST_REACH_X && Math.abs(f.y - c.y) <= LANE_TOLERANCE)
+    || (cacheOpenable() && Math.abs(f.x - s.cache.x) <= CHEST_REACH_X && Math.abs(f.y - s.cache.y) <= LANE_TOLERANCE);
+
+  // ---- the secret cache ----
+  let cacheHold = 0;
+  function updateCacheSearch(dt) {
+    const c = s.cache;
+    if (!c || c.revealed) return;
+    if (s.wave !== 1 || s.phase !== 'fight' || s.scrollX > CACHE_SCROLL_LIMIT) { cacheHold = 0; return; }
+    cacheHold = fighters.some((f) => f.alive && f.x <= s.scrollX + CACHE_EDGE) ? cacheHold + dt : 0;
+    if (cacheHold >= CACHE_FIND_TIME - 1e-9) {
+      c.revealed = true; c.hidden = false;
+      s.events.push({ type: 'cacheFound', x: c.x, y: c.y });
+    }
+  }
+  // Each living hero gets a weapon of their own (never the staff: rollWeapon skips weight 0), different from the other hero's where possible.
+  function openCache(opener) {
+    const c = s.cache;
+    c.opened = true; c.near = false;
+    const grants = [];
+    const taken = [];
+    for (const f of fighters) { // every hero rolls, in order, so a result never depends on whether the partner is alive
+      let id = rollWeapon(weaponRandom);
+      for (let i = 0; i < 12 && taken.includes(id); i++) id = rollWeapon(weaponRandom);
+      taken.push(id);
+      if (f.alive) grants.push({ id: f.id, weaponId: id });
+    }
+    s.events.push({ type: 'cacheOpened', by: opener.id, x: c.x, y: c.y, grants });
+    for (const g of grants) equip(fighters.find((f) => f.id === g.id), g.weaponId);
+  }
+  function updateCache() {
+    const c = s.cache;
+    if (!c) return;
+    if (!cacheOpenable()) { c.near = false; return; }
+    const living = fighters.filter((f) => f.alive);
+    const inReach = (f) => Math.abs(f.x - c.x) <= CHEST_REACH_X && Math.abs(f.y - c.y) <= LANE_TOLERANCE;
+    c.near = living.some(inReach);
+    for (const f of living) {
+      if (f.weapon?.id === 'staff') continue; // same rule as a weapon chest: swap away from the staff first
+      if (f.state !== 'punch' || !(f.weapon || attackHitbox(f)) || !inReach(f)) continue;
+      openCache(f);
+      break;
+    }
+  }
 
   function updateChests() {
     const living = fighters.filter((f) => f.alive);
@@ -209,7 +265,7 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
       c.near = living.some((f) => Math.abs(f.x - c.x) <= CHEST_REACH_X && Math.abs(f.y - c.y) <= LANE_TOLERANCE); // art: strong glow
       for (const f of living) {
         // an armed hero opens it with any punch (a gun or staff swing has no hitbox); unarmed: the punch's active frames
-        if (c.kind === 'weapon' && f.weapon?.id === 'staff') continue; // the Witch's staff is never swapped for a chest weapon
+        if (c.kind === 'weapon' && (f.weapon?.id === 'staff' || !canTakeWeapon(f, c.weaponId))) continue; // staff in hand: no accidental open (swap away first); a stock of unreplaceable staffs has no room
         if (f.state !== 'punch' || !(f.weapon || attackHitbox(f))) continue;
         if (Math.abs(f.x - c.x) > CHEST_REACH_X || Math.abs(f.y - c.y) > LANE_TOLERANCE) continue;
         openChest(c, f);
@@ -264,7 +320,34 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
   function breakIfSpent(f) {
     if (!f.weapon || f.weapon.uses > 0 || f.state === 'punch') return;
     s.events.push({ type: 'weaponBroke', id: f.id, weaponId: f.weapon.id, x: f.x, y: f.y });
-    f.weapon = null;
+    removeSelected(f); // back to fists, not the next weapon
+  }
+
+  // ---- stock: swap / select ----
+  // swap (edge-triggered) cycles fists -> slot 0 -> 1 -> 2 -> fists, skipping empty slots; selectSlot picks one directly (touch).
+  // Both wait for a free hero (not mid-swing or hurt) for SWAP_QUEUE_TIME s; a swap also respects the SWAP_LOCKOUT.
+  const prevSwap = new Map(fighters.map((f) => [f.id, false]));
+  const queued = new Map();
+  function applySelection(f, to) {
+    if (to === null || to === undefined || to === f.selected || to < -1 || to >= f.stock.length) return false;
+    f.selected = to; f.swapLock = SWAP_LOCKOUT; f.weaponLock = Math.max(f.weaponLock, SWAP_PUNCH_LOCK);
+    s.events.push({ type: 'weaponSwap', id: f.id, weaponId: f.weapon?.id ?? null, slot: to });
+    return true;
+  }
+  function handleSwapIntent(f, intent, dt) {
+    f.swapLock = Math.max(0, f.swapLock - dt);
+    const edge = !!intent.swap && !prevSwap.get(f.id);
+    prevSwap.set(f.id, !!intent.swap);
+    const q = queued.get(f.id);
+    if (q) { q.ttl -= dt; if (q.ttl <= 0) queued.delete(f.id); }
+    const want = Number.isInteger(intent.selectSlot) ? { slot: intent.selectSlot } : edge && f.swapLock <= 0 ? { swap: true } : null;
+    if (want) queued.set(f.id, { ...want, ttl: SWAP_QUEUE_TIME });
+    const cur = queued.get(f.id);
+    if (!cur || !f.alive) return;
+    if (f.state !== 'idle' && f.state !== 'walk') return; // mid-swing or hurt: wait
+    queued.delete(f.id);
+    if (cur.swap) { if (f.swapLock <= 0) applySelection(f, nextSelection(f)); }
+    else applySelection(f, cur.slot);
   }
 
   function projectileHit(p, e) {
@@ -377,7 +460,8 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
 
     fighters.forEach((f, i) => {
       let intent = intents[i] ?? IDLE_INTENT;
-      if (f.weapon && f.weaponLock > 0) { intent = { ...intent, punch: false }; f.weaponLock = Math.max(0, f.weaponLock - dt); } // just equipped: a held punch waits
+      if (f.alive) handleSwapIntent(f, intent, dt);
+      if (f.weaponLock > 0) { if (f.weapon) intent = { ...intent, punch: false }; f.weaponLock = Math.max(0, f.weaponLock - dt); } // just equipped or swapped: a held punch waits
       stepFighter(f, intent, dt);
       tickPowers(f, dt);
       if (!f.alive) f.vx = 0;
@@ -391,6 +475,8 @@ export function createSession({ level, players = 2, chestFound = false, weapons,
     for (const f of fighters) if (f.alive) hitFromFighter(f);
     stepProjectiles(dt);
     updateChests();
+    updateCacheSearch(dt);
+    updateCache();
     updatePickups(dt);
 
     for (const e of s.enemies) {
