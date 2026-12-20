@@ -137,7 +137,7 @@ export const TIPS_PAGES = [
       { title: 'Difficulty', items: [
         ...DIFFICULTY_IDS.map((id) => `${D[id].name}: ${D[id].description}`),
         'Change it after 1 or 2 Players, or press Tab on level select.',
-        'Levels, chests and weapons are shared by all three.',
+        'Each difficulty keeps its own progress and weapons.',
       ] },
     ],
   },

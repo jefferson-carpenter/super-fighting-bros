@@ -403,11 +403,12 @@ function dynamicIsland(ctx, state, t, reduced, world) {
 // ---- public -------------------------------------------------------------------------------------------
 let lastKey = null;
 const progKey = (p) => { // memoised on the progress object's parts: steady-state frames build no strings
-  const parts = [p, p?.highestUnlocked, p?.chestsFound, p?.weaponChestsFound, p?.cachesFound, p?.gameCleared];
+  const parts = [p, p?.difficulty, p?.highestUnlocked, p?.chestsFound, p?.weaponChestsFound, p?.cachesFound, p?.gameCleared];
   if (lastKey && lastKey.parts.every((v, i) => v === parts[i])) return lastKey.key;
-  lastKey = { parts, key: `${p?.highestUnlocked}|${p?.gameCleared === true ? 1 : 0}|${(p?.chestsFound ?? []).join(',')}|${(p?.weaponChestsFound ?? []).join(',')}|${(p?.cachesFound ?? []).join(',')}` };
+  lastKey = { parts, key: `${p?.difficulty ?? ''}|${p?.highestUnlocked}|${p?.gameCleared === true ? 1 : 0}|${(p?.chestsFound ?? []).join(',')}|${(p?.weaponChestsFound ?? []).join(',')}|${(p?.cachesFound ?? []).join(',')}` };
   return lastKey.key;
 };
+export const progressKey = progKey; // for tests: what makes the cached map layers rebuild
 let lastNodes = null;
 function nodesFor(world, progress) { // levelNodes only changes with the world or the progress key
   const key = progKey(progress);

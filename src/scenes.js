@@ -26,8 +26,15 @@ const LOCKED_SCENES = new Set(['results', 'gameOver', 'victory']);
 export const currentDifficulty = (state) => sanitizeDifficulty(state.progress?.difficulty);
 function chooseDifficulty(state, id) {
   if (currentDifficulty(state) === id) return; // unchanged: nothing to save
-  state.progress = setDifficulty(state.progress, id);
+  state.progress = setDifficulty(state.progress, id); // the view now shows that difficulty's own run
   saveProgress(state.progress, state.storage);
+  retargetMap(state);
+}
+// After a difficulty switch the map shows another run: the cursor goes to that run's highest unlocked level and the view to its island.
+function retargetMap(state) {
+  state.cursor = clamp(state.progress.highestUnlocked, 1, TOTAL_LEVELS);
+  state.mapWorld = worldOf(state.cursor);
+  state.zoom = null;
 }
 
 export function createGameState({ storage, createSession = realCreateSession } = {}) {
@@ -198,7 +205,7 @@ function activate(state, label) {
   switch (label) {
     case '1 Player': state.players = 1; state.cursor = state.progress.highestUnlocked; return openDifficulty(state);
     case '2 Players': state.players = 2; state.cursor = state.progress.highestUnlocked; return openDifficulty(state);
-    case 'Easy': case 'Normal': case 'Hard': chooseDifficulty(state, label.toLowerCase()); return openLevelSelect(state);
+    case 'Easy': case 'Normal': case 'Hard': chooseDifficulty(state, label.toLowerCase()); state.cursor = state.progress.highestUnlocked; return openLevelSelect(state);
     case 'How to play': return openTips(state, state.scene === 'paused' ? 'paused' : 'title');
     case 'Back': return backToTitle(state);
     case 'Next level': return startLevel(state, state.level + 1);
